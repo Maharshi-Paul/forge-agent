@@ -13,6 +13,12 @@ export async function startProxy(options: ProxyOptions): Promise<RunningProxy> {
     if (req.method === 'GET' && req.url === '/v1/models') return respond(res, 200, { object: 'list', data: options.upstreams.map((u) => ({ id: u.model, object: 'model' })) });
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return respond(res, 404, { error: { message: 'Not found' } });
     const body = JSON.parse(await bodyText(req));
+    for (const message of body.messages ?? []) {
+      if (message?.role === 'assistant') {
+        delete message.reasoning_content;
+        delete message.reasoning;
+      }
+    }
     for (let index = 0; index < options.upstreams.length; index += 1) {
       const upstream = options.upstreams[index];
       const state = failures.get(upstream.name);
