@@ -28,7 +28,21 @@ export async function startProxy(options: ProxyOptions): Promise<RunningProxy> {
         try {
           if (index === 0 && breakPrimary) throw new Error('fault injection');
           const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 30_000);
-          const result = await fetch(`${upstream.baseUrl.replace(/\/$/, '')}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${upstream.apiKey}` }, body: JSON.stringify({ ...body, model: upstream.model }), signal: controller.signal }); clearTimeout(timer);
+          const forwardedBody = upstream.baseUrl.includes('generativelanguage.googleapis.com')
+            ? JSON.parse(JSON.stringify(body))
+            : body;
+          if (upstream.baseUrl.includes('generativelanguage.googleapis.com')) {
+            for (const message of forwardedBody.messages ?? []) {
+              if (message?.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+                const toolCall = message.tool_calls[0];
+                const signature = toolCall?.extra_content?.google?.thought_signature;
+                if (typeof signature !== 'string' || signature.trim().length === 0) {
+                  toolCall.extra_content = { google: { thought_signature: 'skip_thought_signature_validator' } };
+                }
+              }
+            }
+          }
+          const result = await fetch(`${upstream.baseUrl.replace(/\/$/, '')}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${upstream.apiKey}` }, body: JSON.stringify({ ...forwardedBody, model: upstream.model }), signal: controller.signal }); clearTimeout(timer);
           options.log?.(`[proxy] upstream=${upstream.name} status=${result.status} ms=${Date.now() - began}`);
           if (result.status === 429 || result.status >= 500) throw new Error(`HTTP ${result.status}`);
           const text = await result.text();

@@ -31,4 +31,50 @@ describe('proxy failover', () => { let proxy: RunningProxy | undefined; const se
   expect(forwardedBody.messages[0]).toEqual({ role: 'system', reasoning_content: 'keep-system', reasoning: 'keep-system-too' });
   expect(forwardedBody.messages[1]).toEqual({ role: 'assistant', content: 'answer', tool_calls: toolCalls });
   expect(forwardedBody.messages[2]).toEqual({ role: 'user', reasoning_content: 'keep-user' });
+}); it('adds the Google thought signature sentinel only for Google upstreams', async () => {
+  let googleBody: any;
+  const googleUpstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    googleBody = JSON.parse(Buffer.concat(chunks).toString());
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: 'google' } }] }));
+  });
+  const googlePort = await new Promise<number>((resolve) => googleUpstream.listen(0, '127.0.0.1', () => resolve((googleUpstream.address() as any).port)));
+  servers.push(googleUpstream);
+  proxy = await startProxy({ upstreams: [{ name: 'google', baseUrl: `http://127.0.0.1:${googlePort}/generativelanguage.googleapis.com/v1`, apiKey: 'x', model: 'gemini' }] });
+  const googleToolCalls = [
+    { id: 'call-1', type: 'function', function: { name: 'repo_map', arguments: '{}' } },
+    { id: 'call-2', type: 'function', function: { name: 'search', arguments: '{"query":"x"}' } }
+  ];
+  let response = await fetch(`${proxy.url}/chat/completions`, {
+    method: 'POST',
+    body: JSON.stringify({ model: 'ignored', messages: [{ role: 'assistant', content: 'answer', tool_calls: googleToolCalls }] })
+  });
+  expect(response.ok).toBe(true);
+  expect(googleBody.messages[0].tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'skip_thought_signature_validator' } });
+  expect(googleBody.messages[0].tool_calls[1]).toEqual(googleToolCalls[1]);
+
+  await proxy.close();
+  let nonGoogleBody: any;
+  const nonGoogleUpstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    nonGoogleBody = JSON.parse(Buffer.concat(chunks).toString());
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: 'other' } }] }));
+  });
+  const nonGooglePort = await new Promise<number>((resolve) => nonGoogleUpstream.listen(0, '127.0.0.1', () => resolve((nonGoogleUpstream.address() as any).port)));
+  servers.push(nonGoogleUpstream);
+  proxy = await startProxy({ upstreams: [{ name: 'other', baseUrl: `http://127.0.0.1:${nonGooglePort}/v1`, apiKey: 'x', model: 'other-model' }] });
+  const originalToolCalls = [
+    { id: 'call-1', type: 'function', function: { name: 'repo_map', arguments: '{}' } },
+    { id: 'call-2', type: 'function', function: { name: 'search', arguments: '{"query":"x"}' } }
+  ];
+  response = await fetch(`${proxy.url}/chat/completions`, {
+    method: 'POST',
+    body: JSON.stringify({ model: 'ignored', messages: [{ role: 'assistant', content: 'answer', tool_calls: originalToolCalls }] })
+  });
+  expect(response.ok).toBe(true);
+  expect(nonGoogleBody.messages[0].tool_calls).toEqual(originalToolCalls);
 }); });
